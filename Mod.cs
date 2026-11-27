@@ -52,6 +52,10 @@ namespace LogisticsTweaks
         {
             _sceneLoadedAt = Time.unscaledTime;
             _burstIndex = 0;
+            // Apply capacity and idle points right away: a save that already has employees beyond the base limit
+            // would otherwise hit the game's idle-point error while loading them, before the first timed pass.
+            Step("Find properties (scene load)", FindProperties);
+            Step("Employee capacity (scene load)", RaiseEmployeeCapacity);
         }
 
         public override void OnUpdate()
@@ -153,12 +157,51 @@ namespace LogisticsTweaks
                 if (prop == null) continue;
                 var docks = prop.LoadingDocks;
                 if (docks == null || docks.Length == 0) continue;
-                if (_capacitySet.TryGetValue(prop.Pointer, out var set) && prop.EmployeeCapacity == set) continue;
+                if (_capacitySet.TryGetValue(prop.Pointer, out var set) && prop.EmployeeCapacity == set)
+                {
+                    EnsureIdlePoints(prop); // cheap no-op once done
+                    continue;
+                }
                 int before = prop.EmployeeCapacity;
                 prop.EmployeeCapacity = before + extra;
                 _capacitySet[prop.Pointer] = prop.EmployeeCapacity;
+                EnsureIdlePoints(prop);
                 Log.Msg($"{SafeName(prop)}: employee capacity {before} -> {prop.EmployeeCapacity} (has {docks.Length} loading dock(s))");
             }
+        }
+
+        /// <summary>
+        /// The game gives each employee a spot at the property from a fixed list of idle points (one per base-game
+        /// slot) and indexes it by employee number. Without an extra point, hiring past the base limit fails inside the
+        /// game's network handling ("Index was outside the bounds of the array" in Employee.AssignProperty), which kicks
+        /// the local player and ends the session. Add points by copying the last one, a little to the side.
+        /// </summary>
+        static void EnsureIdlePoints(Il2CppScheduleOne.Property.Property prop)
+        {
+            var points = prop.EmployeeIdlePoints;
+            int need = prop.EmployeeCapacity;
+            if (points == null || points.Length == 0 || points.Length >= need) return;
+
+            var list = new List<Transform>();
+            for (int i = 0; i < points.Length; i++) list.Add(points[i]);
+            var last = list[list.Count - 1];
+            // Step sideways from the last point, along the direction the existing points are laid out in if there
+            // are at least two, otherwise along the last point's right.
+            var step = list.Count >= 2 && list[list.Count - 2] != null
+                ? last.position - list[list.Count - 2].position
+                : last.right * 0.8f;
+            if (step.sqrMagnitude < 0.04f || step.sqrMagnitude > 9f) step = last.right * 0.8f;
+
+            while (list.Count < need)
+            {
+                var go = new GameObject($"{last.name}_extra{list.Count}");
+                go.transform.SetParent(last.parent, false);
+                go.transform.position = list[list.Count - 1].position + step;
+                go.transform.rotation = last.rotation;
+                list.Add(go.transform);
+            }
+            prop.EmployeeIdlePoints = new Il2CppReferenceArray<Transform>(list.ToArray());
+            Log.Msg($"{SafeName(prop)}: employee idle points {points.Length} -> {list.Count}");
         }
 
         static string SafeName(Il2CppScheduleOne.Property.Property p)

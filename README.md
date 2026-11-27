@@ -25,6 +25,16 @@ ExtraEmployeesAtDockProperties = 1
   game's call, and an internal game error inside a hooked function makes the game abort.)
 - The log reports what was changed and how long each check takes (`[timing]` lines).
 
+## Important: employees beyond the base limit
+
+The game gives each employee a spot from a fixed list of **employee idle points** per property (one per base-game
+slot). The mod adds matching idle points whenever it raises capacity, as soon as a scene loads. Without them, hiring past
+the base limit fails inside the game's network handling and ends the session (seen in testing, fixed).
+
+**Don't remove the mod from a save that has more employees at a property than the base game allows.** The game would
+have no idle point for the extra employee and would likely fail the same way when loading. Fire the extra employee
+first.
+
 ## Status
 
 Working in game: 6th route row appears, route limit raised for all handlers, capacity raised at dock properties,
