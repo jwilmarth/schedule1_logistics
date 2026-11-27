@@ -302,27 +302,55 @@ namespace LogisticsTweaks
         // Game bug: getting into a vehicle with the clipboard open unequips the clipboard but leaves it marked open, so
         // it stays on screen, can't be used, and can't be opened again. If the clipboard is open while the player is in
         // a vehicle or no longer holding it (for a moment, to skip the open/close animation), close it properly.
+        // Also covers "Assign" (picking an object in the world): the clipboard is lowered with its state preserved while
+        // a selector is open, and a plain Close() is ignored until that selector is cancelled.
         float _stuckSince = -1f;
+        int _rescueAttempts;
 
         void RescueClipboard()
         {
             var cb = Il2CppScheduleOne.DevUtilities.Singleton<Il2CppScheduleOne.Tools.ManagementClipboard>.Instance;
-            bool stuck = false;
+            var mi = Il2CppScheduleOne.DevUtilities.Singleton<Il2CppScheduleOne.Management.ManagementInterface>.Instance;
+            bool selecting = mi != null && (mi.ObjectSelector != null && mi.ObjectSelector.IsOpen ||
+                                            mi.TransitEntitySelector != null && mi.TransitEntitySelector.IsOpen);
+            bool active = cb != null && (cb.IsOpen || cb.StatePreserved) || selecting;
             string why = null;
-            if (cb != null && cb.IsOpen)
+            if (active)
             {
                 var player = Il2CppScheduleOne.PlayerScripts.Player.Local;
-                if (player != null && player.IsInVehicle) { stuck = true; why = "player is in a vehicle"; }
-                else if (!cb.IsEquipped) { stuck = true; why = "clipboard is no longer held"; }
+                if (player != null && player.IsInVehicle) why = "player is in a vehicle";
+                else if (cb != null && !cb.IsEquipped) why = "clipboard is no longer held";
             }
-            if (!stuck) { _stuckSince = -1f; return; }
+            if (why == null) { _stuckSince = -1f; _rescueAttempts = 0; return; }
             float now = Time.unscaledTime;
             if (_stuckSince < 0) { _stuckSince = now; return; }
             if (now - _stuckSince < 0.4f) return;
-            _stuckSince = -1f;
-            LoggerInstance.Msg($"Closing a stuck clipboard ({why})");
-            try { cb.Close(); }
-            catch (Exception e) { LoggerInstance.Warning($"Clipboard close failed ({e.Message}), forcing it closed"); try { cb.OnClose(); } catch { } }
+            _stuckSince = now; // retry every 0.4 s while still stuck
+            if (++_rescueAttempts > 5) { if (_rescueAttempts == 6) LoggerInstance.Warning("Could not close the stuck clipboard; giving up until it changes"); return; }
+
+            LoggerInstance.Msg($"Closing a stuck clipboard ({why}; open={cb?.IsOpen}, preserved={cb?.StatePreserved}, selecting={selecting}, attempt {_rescueAttempts})");
+            // 1) cancel a world selector (Assign / routes)
+            if (mi != null)
+            {
+                try { if (mi.ObjectSelector != null && mi.ObjectSelector.IsOpen) mi.ObjectSelector.CloseAndCancel(); } catch (Exception e) { LoggerInstance.Warning($"Object selector cancel failed: {e.Message}"); }
+                try { if (mi.TransitEntitySelector != null && mi.TransitEntitySelector.IsOpen) mi.TransitEntitySelector.CloseAndCancel(); } catch (Exception e) { LoggerInstance.Warning($"Route selector cancel failed: {e.Message}"); }
+            }
+            if (cb == null) return;
+            // 2) the normal close, which also closes the management interface
+            try { cb.Close(); } catch (Exception e) { LoggerInstance.Warning($"Clipboard close failed: {e.Message}"); }
+            // 3) from the second attempt on, force it: close the interface, run the close handler, clear the flags
+            if (_rescueAttempts >= 2 && (cb.IsOpen || cb.StatePreserved))
+            {
+                try { mi?.Close(false); } catch (Exception e) { LoggerInstance.Warning($"Interface close failed: {e.Message}"); }
+                try { cb.OnClose(); } catch (Exception e) { LoggerInstance.Warning($"Clipboard close handler failed: {e.Message}"); }
+                try { cb._IsOpen_k__BackingField = false; cb._StatePreserved_k__BackingField = false; } catch { }
+                try
+                {
+                    var cam = Il2CppScheduleOne.DevUtilities.PlayerSingleton<Il2CppScheduleOne.PlayerScripts.PlayerCamera>.Instance;
+                    if (cam != null && cam.ActiveUIElementCount > 0) LoggerInstance.Msg($"Camera still has {cam.ActiveUIElementCount} UI element(s) holding it");
+                }
+                catch { }
+            }
         }
 
         /// <summary>
