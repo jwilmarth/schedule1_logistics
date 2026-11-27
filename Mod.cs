@@ -63,6 +63,7 @@ namespace LogisticsTweaks
             // Every frame: which panel the clipboard has loaded (one property read), and keeping an extended
             // route panel in sync (6 rows). Both are cheap.
             Step("Clipboard watch", WatchClipboard);
+            Step("Clipboard rescue", RescueClipboard);
             _extendedPanels.RemoveAll(ui => ui == null);
             if (_extendedPanels.Count > 0) Step("Route panel sync", SyncPanels);
 
@@ -296,6 +297,32 @@ namespace LogisticsTweaks
             if (++_loadedFrames != 2) return;
             var ui = panel.TryCast<PackagerConfigPanel>()?.RoutesUI;
             if (ui != null && !_extended.Contains(ui.Pointer)) Extend(ui);
+        }
+
+        // Game bug: getting into a vehicle with the clipboard open unequips the clipboard but leaves it marked open, so
+        // it stays on screen, can't be used, and can't be opened again. If the clipboard is open while the player is in
+        // a vehicle or no longer holding it (for a moment, to skip the open/close animation), close it properly.
+        float _stuckSince = -1f;
+
+        void RescueClipboard()
+        {
+            var cb = Il2CppScheduleOne.DevUtilities.Singleton<Il2CppScheduleOne.Tools.ManagementClipboard>.Instance;
+            bool stuck = false;
+            string why = null;
+            if (cb != null && cb.IsOpen)
+            {
+                var player = Il2CppScheduleOne.PlayerScripts.Player.Local;
+                if (player != null && player.IsInVehicle) { stuck = true; why = "player is in a vehicle"; }
+                else if (!cb.IsEquipped) { stuck = true; why = "clipboard is no longer held"; }
+            }
+            if (!stuck) { _stuckSince = -1f; return; }
+            float now = Time.unscaledTime;
+            if (_stuckSince < 0) { _stuckSince = now; return; }
+            if (now - _stuckSince < 0.4f) return;
+            _stuckSince = -1f;
+            LoggerInstance.Msg($"Closing a stuck clipboard ({why})");
+            try { cb.Close(); }
+            catch (Exception e) { LoggerInstance.Warning($"Clipboard close failed ({e.Message}), forcing it closed"); try { cb.OnClose(); } catch { } }
         }
 
         /// <summary>
