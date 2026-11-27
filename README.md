@@ -18,9 +18,10 @@ ExtraEmployeesAtDockProperties = 1
 
 - Each handler's route list has its own `MaxRoutes` field (game default 5); the mod raises it.
 - Each property has an `EmployeeCapacity`; the mod adds the extra amount for properties whose `LoadingDocks` list isn't empty.
-- The route panel (`RouteListFieldUI`) has a fixed set of rows from the game's UI; the mod clones the last row and wires up its delete button.
+- The clipboard creates a fresh handler panel each time it opens (`ManagementInterface.loadedPanel`); the mod checks that every frame (one property read) and, two frames after a handler panel appears, clones the last route row, wires its delete button and resizes the rows so six fit the space of five.
+- The game's own refresh only knows its 5 rows, so for extended panels the mod shows one row per route and shows "+ Add New" only while there's room. It reacts to the Add click immediately, because the route list itself only updates after the game's replication step.
 - **No Harmony hooks into game functions.** Everything is applied from the mod's own update: a few passes after a scene
-  loads, then every 10 s for new handlers; route panels are searched rarely and cached. (A hook puts .NET code inside the
+  loads (handlers are reached through each property's employee list), then a cheap pass every 10 s for new handlers. (A hook puts .NET code inside the
   game's call, and an internal game error inside a hooked function makes the game abort.)
 - The log reports what was changed and how long each check takes (`[timing]` lines).
 

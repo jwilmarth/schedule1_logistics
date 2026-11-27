@@ -42,10 +42,9 @@ namespace LogisticsTweaks
 
         // Searching the whole scene for objects is expensive here, so searches are rare:
         //  - handlers / properties: a few passes after a scene loads (2 s, 6 s, 15 s), then every 10 s
-        //  - route panels: searched every 10 s; the 0.5 s check only looks at panels already found
+        //  - route panels: never searched; the clipboard's loaded panel is read each frame (see WatchClipboard)
         float _sceneLoadedAt = -100f;
         float _nextSlowPass;
-        float _nextPanelSearch;
         int _burstIndex;
         static readonly float[] Burst = { 2f, 6f, 15f };
 
@@ -53,12 +52,14 @@ namespace LogisticsTweaks
         {
             _sceneLoadedAt = Time.unscaledTime;
             _burstIndex = 0;
-            _nextPanelSearch = 0f;
         }
 
         public override void OnUpdate()
         {
-            // Every frame, but only while an extended route panel exists (6 rows: cheap).
+            // Every frame: which panel the clipboard has loaded (one property read), and keeping an extended
+            // route panel in sync (6 rows). Both are cheap.
+            Step("Clipboard watch", WatchClipboard);
+            _extendedPanels.RemoveAll(ui => ui == null);
             if (_extendedPanels.Count > 0) Step("Route panel sync", SyncPanels);
 
             float now = Time.unscaledTime;
@@ -77,13 +78,6 @@ namespace LogisticsTweaks
                 Step("Handler routes", RaiseHandlerRoutes);
                 Step("Employee capacity", RaiseEmployeeCapacity);
             }
-            _extendedPanels.RemoveAll(ui => ui == null);
-            if (_extendedPanels.Count == 0 && now >= _nextPanelSearch) // stop searching once the panel is extended
-            {
-                _nextPanelSearch = now + 10f;
-                Step("Route panel search", FindRoutePanels);
-            }
-            Step("Route panel", ExtendRoutePanels);
         }
 
         // Properties found right after a scene loads; handlers are reached through each property's employee list,
@@ -174,45 +168,38 @@ namespace LogisticsTweaks
 
         // ---------------------------------------------------------------- route panel: extra rows
 
-        readonly HashSet<IntPtr> _activeLastTick = new();
         readonly HashSet<IntPtr> _extended = new();
-        readonly List<RouteListFieldUI> _panels = new();
         readonly List<RouteListFieldUI> _extendedPanels = new(); // panels we added rows to: kept in sync every frame
 
-        /// <summary>The rare part: search the scene for route panels not yet extended.</summary>
-        void FindRoutePanels()
+        // The game's clipboard (ManagementInterface) creates a fresh config panel every time something is opened and
+        // destroys it on close, so each handler panel starts with the game's 5 rows. Watch which panel is loaded and
+        // extend a new handler panel two frames after it appears (once the game has finished setting it up).
+        IntPtr _loadedPanel;
+        int _loadedFrames;
+
+        void WatchClipboard()
         {
-            _panels.RemoveAll(p => p == null);
-            foreach (var ui in UnityEngine.Object.FindObjectsOfType<RouteListFieldUI>(true))
-            {
-                if (ui == null || _extended.Contains(ui.Pointer)) continue;
-                bool known = false;
-                foreach (var p in _panels) if (p.Pointer == ui.Pointer) { known = true; break; }
-                if (!known) _panels.Add(ui);
-            }
+            var mi = Il2CppScheduleOne.DevUtilities.Singleton<Il2CppScheduleOne.Management.ManagementInterface>.Instance;
+            var panel = mi != null ? mi.loadedPanel : null;
+            if (panel == null) { _loadedPanel = IntPtr.Zero; return; }
+            if (panel.Pointer != _loadedPanel) { _loadedPanel = panel.Pointer; _loadedFrames = 0; return; }
+            if (++_loadedFrames != 2) return;
+            var ui = panel.TryCast<PackagerConfigPanel>()?.RoutesUI;
+            if (ui != null && !_extended.Contains(ui.Pointer)) Extend(ui);
         }
 
         /// <summary>
         /// The handler clipboard's route list has a fixed number of rows built into the game's UI (5). Clone the last
-        /// row to reach the route limit. Done only after the panel has been open for at least one check, so the game's
-        /// own setup of the panel (which wires up its rows) has already run.
+        /// row to reach the route limit.
         /// </summary>
-        void ExtendRoutePanels()
+        void Extend(RouteListFieldUI ui)
         {
             int max = Math.Max(1, _maxRoutes.Value);
-            _panels.RemoveAll(p => p == null || _extended.Contains(p.Pointer));
-            if (_panels.Count == 0) return;
-            foreach (var ui in _panels.ToArray()) // only panels already found (cheap)
             {
-                if (ui == null) { _panels.Remove(ui); continue; }
                 var ptr = ui.Pointer;
-                if (_extended.Contains(ptr)) continue;
-                if (!ui.gameObject.activeInHierarchy) { _activeLastTick.Remove(ptr); continue; }
-                if (_activeLastTick.Add(ptr)) continue; // first time seen open: wait one more check
-
                 var entries = ui.RouteEntries;
-                if (entries == null || entries.Length == 0) { _extended.Add(ptr); continue; }
-                if (entries.Length >= max) { _extended.Add(ptr); continue; }
+                if (entries == null || entries.Length == 0) { _extended.Add(ptr); return; }
+                if (entries.Length >= max) { _extended.Add(ptr); return; }
 
                 var list = new List<RouteEntryUI>();
                 for (int i = 0; i < entries.Length; i++) list.Add(entries[i]);
