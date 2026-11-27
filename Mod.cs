@@ -196,17 +196,23 @@ namespace LogisticsTweaks
             while (list.Count < need)
             {
                 var prev = list[list.Count - 1].position;
-                var pos = prev + step;
-                // Continuing the line can go through a wall in small rooms (e.g. the storage unit). Check the way
-                // from the previous spot at chest height; if anything is in the way, use the midpoint between two
-                // of the original spots instead, which is inside the room.
-                if (Physics.Linecast(prev + Vector3.up * 1.0f, pos + Vector3.up * 1.0f, out var hit, ~0, QueryTriggerInteraction.Ignore))
+                // 1) Continue the line of existing spots (works in roomy places, e.g. the Docks warehouse).
+                // 2) Otherwise search around each existing spot for a clear place with room for a person.
+                // 3) Last resort: between two existing spots.
+                Vector3 pos;
+                if (TryFreeSpot(prev, prev + step, list, out var lineSpot)) pos = lineSpot;
+                else if (TryFindSpotNear(list, out var nearSpot))
+                {
+                    pos = nearSpot;
+                    Log.Msg($"{SafeName(prop)}: extra idle point placed in a clear spot next to the others");
+                }
+                else
                 {
                     int k = list.Count - original; // spread several extra spots over different pairs
                     var a = list[(original - 1 - (k % original) + original) % original].position;
                     var b = list[(original - 2 - (k % original) + 2 * original) % original].position;
                     pos = original >= 2 ? (a + b) * 0.5f : prev;
-                    Log.Msg($"{SafeName(prop)}: extra idle point would be behind '{hit.collider?.name}', placed between existing spots instead");
+                    Log.Warning($"{SafeName(prop)}: no clear spot found for an extra idle point; placed between existing spots");
                 }
                 var go = new GameObject($"{last.name}_extra{list.Count}");
                 go.transform.SetParent(last.parent, false);
@@ -217,6 +223,53 @@ namespace LogisticsTweaks
             prop.EmployeeIdlePoints = new Il2CppReferenceArray<Transform>(list.ToArray());
             Log.Msg($"{SafeName(prop)}: employee idle points {points.Length} -> {list.Count}");
         }
+
+        const float MinSpacing = 0.75f; // metres between employees' spots, so nobody stands inside anyone
+
+        /// <summary>
+        /// A spot is usable if: nothing blocks the way from `from` (no wall in between), it's at least MinSpacing from
+        /// every existing spot, there's floor under it, and a person-sized space there doesn't intersect anything.
+        /// Returns the spot snapped to the floor.
+        /// </summary>
+        static bool TryFreeSpot(Vector3 from, Vector3 candidate, List<Transform> existing, out Vector3 spot)
+        {
+            spot = candidate;
+            if (Physics.Linecast(from + Vector3.up, candidate + Vector3.up, ~0, QueryTriggerInteraction.Ignore)) return false;
+            foreach (var t in existing)
+                if (t != null && Vector3.Distance(Flat(t.position), Flat(candidate)) < MinSpacing) return false;
+            if (!Physics.Raycast(candidate + Vector3.up * 1.0f, Vector3.down, out var floor, 2.5f, ~0, QueryTriggerInteraction.Ignore)) return false;
+            if (Mathf.Abs(floor.point.y - from.y) > 0.6f) return false; // a step, a table top or a hole: not here
+            var feet = floor.point;
+            if (Physics.CheckCapsule(feet + Vector3.up * 0.45f, feet + Vector3.up * 1.6f, 0.25f, ~0, QueryTriggerInteraction.Ignore)) return false;
+            spot = feet;
+            return true;
+        }
+
+        /// <summary>Look around each existing spot (8 directions, two distances) and take the clear spot nearest the group's middle.</summary>
+        static bool TryFindSpotNear(List<Transform> existing, out Vector3 best)
+        {
+            best = default;
+            var centre = Vector3.zero; int n = 0;
+            foreach (var t in existing) if (t != null) { centre += t.position; n++; }
+            if (n == 0) return false;
+            centre /= n;
+            float bestDist = float.MaxValue;
+            foreach (var t in existing)
+            {
+                if (t == null) continue;
+                foreach (float r in new[] { 0.9f, 1.3f })
+                    for (int a = 0; a < 8; a++)
+                    {
+                        var dir = Quaternion.Euler(0f, a * 45f, 0f) * Vector3.forward;
+                        if (!TryFreeSpot(t.position, t.position + dir * r, existing, out var spot)) continue;
+                        float d = Vector3.Distance(Flat(spot), Flat(centre));
+                        if (d < bestDist) { bestDist = d; best = spot; }
+                    }
+            }
+            return bestDist < float.MaxValue;
+        }
+
+        static Vector3 Flat(Vector3 v) => new Vector3(v.x, 0f, v.z);
 
         static string SafeName(Il2CppScheduleOne.Property.Property p)
         {
