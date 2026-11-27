@@ -37,15 +37,18 @@ first.
 
 ## Status
 
-Working in game: 6th route row appears, route limit raised for all handlers, capacity raised at dock properties,
-no frame-rate cost.
+Verified in game (0.4.7f12, single-player, MelonLoader 0.7.3):
+- Six route rows in the handler clipboard every time it opens, readable, with "+ Add New" fully clickable and hidden
+  when all six are used.
+- A sixth route works end to end (source, destination, filter) and the handler performs it.
+- Deleting routes, including the sixth row's own delete button.
+- Six routes survive save, quit to menu, reload, and a full game restart.
+- Hiring one extra employee at properties with a loading dock; the extra employee gets a clear idle spot inside the
+  property (checked at the Docks warehouse and the Storage Unit).
+- No frame-rate cost.
 
-Not yet verified:
-- A 6th route works end to end (source, destination, filter; handler performs it).
-- **A 6th route survives save and reload.** If the game drops it on load, the fix is to raise `MaxRoutes` when each
-  route list is created.
-- Hiring the extra employee at a dock property.
-- The 6th row's layout in the panel.
+Not tested: co-op / multiplayer, and the clipboard's multi-edit mode (several handlers selected at once), which the mod
+leaves to the game.
 
 ## Building
 
