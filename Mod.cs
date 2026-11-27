@@ -58,24 +58,43 @@ namespace LogisticsTweaks
 
         public override void OnUpdate()
         {
+            // Every frame, but only while an extended route panel exists (6 rows: cheap).
+            if (_extendedPanels.Count > 0) Step("Route panel sync", SyncPanels);
+
             float now = Time.unscaledTime;
             if (now < _nextTick) return;
             _nextTick = now + 0.5f;
 
             bool burstDue = _burstIndex < Burst.Length && now - _sceneLoadedAt >= Burst[_burstIndex];
+            if (burstDue)
+            {
+                _burstIndex++;
+                Step("Find properties", FindProperties); // the only full-scene search for properties/handlers
+            }
             if (burstDue || now >= _nextSlowPass)
             {
-                if (burstDue) _burstIndex++;
                 _nextSlowPass = now + 10f;
                 Step("Handler routes", RaiseHandlerRoutes);
                 Step("Employee capacity", RaiseEmployeeCapacity);
             }
-            if (now >= _nextPanelSearch)
+            _extendedPanels.RemoveAll(ui => ui == null);
+            if (_extendedPanels.Count == 0 && now >= _nextPanelSearch) // stop searching once the panel is extended
             {
-                _nextPanelSearch = now + (_extended.Count > 0 ? 60f : 10f); // once the panel is done, rarely
+                _nextPanelSearch = now + 10f;
                 Step("Route panel search", FindRoutePanels);
             }
             Step("Route panel", ExtendRoutePanels);
+        }
+
+        // Properties found right after a scene loads; handlers are reached through each property's employee list,
+        // so the expensive full-scene search runs only a few times per load.
+        readonly List<Il2CppScheduleOne.Property.Property> _props = new();
+
+        void FindProperties()
+        {
+            _props.Clear();
+            foreach (var prop in UnityEngine.Object.FindObjectsOfType<Il2CppScheduleOne.Property.Property>(true))
+                if (prop != null) _props.Add(prop);
         }
 
         static readonly Dictionary<string, float> _errorAt = new();
@@ -109,12 +128,18 @@ namespace LogisticsTweaks
         void RaiseHandlerRoutes()
         {
             int max = Math.Max(1, _maxRoutes.Value), changed = 0;
-            foreach (var p in UnityEngine.Object.FindObjectsOfType<Packager>(true))
+            foreach (var prop in _props)
             {
-                var routes = p?.configuration?.Routes;
-                if (routes == null || routes.MaxRoutes >= max) continue;
-                routes.MaxRoutes = max;
-                changed++;
+                if (prop == null) continue;
+                var emps = prop.Employees;
+                for (int i = 0; emps != null && i < emps.Count; i++)
+                {
+                    var p = emps[i]?.TryCast<Packager>();
+                    var routes = p?.configuration?.Routes;
+                    if (routes == null || routes.MaxRoutes >= max) continue;
+                    routes.MaxRoutes = max;
+                    changed++;
+                }
             }
             if (changed > 0) Log.Msg($"Raised route limit to {max} for {changed} handler(s)");
         }
@@ -129,7 +154,7 @@ namespace LogisticsTweaks
         {
             int extra = _extraEmployees.Value;
             if (extra <= 0) return;
-            foreach (var prop in UnityEngine.Object.FindObjectsOfType<Il2CppScheduleOne.Property.Property>(true))
+            foreach (var prop in _props)
             {
                 if (prop == null) continue;
                 var docks = prop.LoadingDocks;
@@ -152,6 +177,7 @@ namespace LogisticsTweaks
         readonly HashSet<IntPtr> _activeLastTick = new();
         readonly HashSet<IntPtr> _extended = new();
         readonly List<RouteListFieldUI> _panels = new();
+        readonly List<RouteListFieldUI> _extendedPanels = new(); // panels we added rows to: kept in sync every frame
 
         /// <summary>The rare part: search the scene for route panels not yet extended.</summary>
         void FindRoutePanels()
@@ -211,6 +237,7 @@ namespace LogisticsTweaks
                 }
                 ui.RouteEntries = new Il2CppReferenceArray<RouteEntryUI>(list.ToArray());
                 _extended.Add(ptr);
+                _extendedPanels.Add(ui);
                 try { FitRows(ui, list, entries.Length); }
                 catch (Exception e) { Log.Warning($"Route panel resize failed: {e.Message}"); }
 
@@ -222,6 +249,61 @@ namespace LogisticsTweaks
                 }
                 catch (Exception e) { Log.Warning($"Route panel refresh failed: {e.Message}"); }
                 Log.Msg($"Route panel: {entries.Length} -> {list.Count} rows");
+            }
+        }
+
+        /// <summary>
+        /// The game's own refresh of the route list only knows about its original rows, so for panels we extended the
+        /// mod decides what's shown: exactly one row per route (each showing its route), and "+ Add New" only while
+        /// there's room, placed after the rows. Only acts when something is out of step.
+        /// </summary>
+        void SyncPanels()
+        {
+            foreach (var ui in _extendedPanels)
+            {
+                if (ui == null || !ui.gameObject.activeInHierarchy) continue;
+                var fields = ui.Fields;
+                if (fields == null || fields.Count != 1 || fields[0] == null) continue; // multi-edit: leave to the game
+                var field = fields[0];
+                var routes = field.Routes;
+                int count = routes != null ? routes.Count : 0;
+                var rows = ui.RouteEntries;
+                if (rows == null || rows.Length == 0) continue;
+
+                bool changed = false;
+                for (int i = 0; i < rows.Length; i++)
+                {
+                    var row = rows[i];
+                    if (row == null) continue;
+                    bool want = i < count;
+                    if (row.gameObject.activeSelf != want) { row.gameObject.SetActive(want); changed = true; }
+                    if (want)
+                    {
+                        var route = routes[i];
+                        var shown = row.AssignedRoute;
+                        if (route != null && (shown == null || shown.Pointer != route.Pointer)) { row.AssignRoute(route); changed = true; }
+                    }
+                }
+
+                var add = ui.AddButton;
+                if (add != null)
+                {
+                    bool wantAdd = count < Math.Min(field.MaxRoutes, rows.Length);
+                    if (add.gameObject.activeSelf != wantAdd) { add.gameObject.SetActive(wantAdd); changed = true; }
+                    var lastRow = rows[rows.Length - 1];
+                    if (lastRow != null && add.transform.parent == lastRow.transform.parent &&
+                        add.transform.GetSiblingIndex() < lastRow.transform.GetSiblingIndex())
+                    {
+                        add.transform.SetSiblingIndex(lastRow.transform.GetSiblingIndex());
+                        changed = true;
+                    }
+                }
+
+                if (changed)
+                {
+                    var parent = rows[0].transform.parent?.TryCast<RectTransform>();
+                    if (parent != null) UnityEngine.UI.LayoutRebuilder.ForceRebuildLayoutImmediate(parent);
+                }
             }
         }
 
