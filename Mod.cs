@@ -192,11 +192,25 @@ namespace LogisticsTweaks
                 : last.right * 0.8f;
             if (step.sqrMagnitude < 0.04f || step.sqrMagnitude > 9f) step = last.right * 0.8f;
 
+            int original = list.Count;
             while (list.Count < need)
             {
+                var prev = list[list.Count - 1].position;
+                var pos = prev + step;
+                // Continuing the line can go through a wall in small rooms (e.g. the storage unit). Check the way
+                // from the previous spot at chest height; if anything is in the way, use the midpoint between two
+                // of the original spots instead, which is inside the room.
+                if (Physics.Linecast(prev + Vector3.up * 1.0f, pos + Vector3.up * 1.0f, out var hit, ~0, QueryTriggerInteraction.Ignore))
+                {
+                    int k = list.Count - original; // spread several extra spots over different pairs
+                    var a = list[(original - 1 - (k % original) + original) % original].position;
+                    var b = list[(original - 2 - (k % original) + 2 * original) % original].position;
+                    pos = original >= 2 ? (a + b) * 0.5f : prev;
+                    Log.Msg($"{SafeName(prop)}: extra idle point would be behind '{hit.collider?.name}', placed between existing spots instead");
+                }
                 var go = new GameObject($"{last.name}_extra{list.Count}");
                 go.transform.SetParent(last.parent, false);
-                go.transform.position = list[list.Count - 1].position + step;
+                go.transform.position = pos;
                 go.transform.rotation = last.rotation;
                 list.Add(go.transform);
             }
