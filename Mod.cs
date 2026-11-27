@@ -64,6 +64,7 @@ namespace LogisticsTweaks
             // route panel in sync (6 rows). Both are cheap.
             Step("Clipboard watch", WatchClipboard);
             Step("Clipboard rescue", RescueClipboard);
+            Step("Clipboard diagnostics", ClipboardDiagnostics);
             _extendedPanels.RemoveAll(ui => ui == null);
             if (_extendedPanels.Count > 0) Step("Route panel sync", SyncPanels);
 
@@ -344,14 +345,80 @@ namespace LogisticsTweaks
                 try { mi?.Close(false); } catch (Exception e) { LoggerInstance.Warning($"Interface close failed: {e.Message}"); }
                 try { cb.OnClose(); } catch (Exception e) { LoggerInstance.Warning($"Clipboard close handler failed: {e.Message}"); }
                 try { cb._IsOpen_k__BackingField = false; cb._StatePreserved_k__BackingField = false; } catch { }
-                try
-                {
-                    var cam = Il2CppScheduleOne.DevUtilities.PlayerSingleton<Il2CppScheduleOne.PlayerScripts.PlayerCamera>.Instance;
-                    if (cam != null && cam.ActiveUIElementCount > 0) LoggerInstance.Msg($"Camera still has {cam.ActiveUIElementCount} UI element(s) holding it");
-                }
-                catch { }
+                ReleaseClipboardStates(cb, mi);
+                _checkAfterRescueAt = now + 1f;
             }
         }
+
+        float _checkAfterRescueAt = -1f;
+        bool _wasEquipped;
+
+        // The clipboard and its selectors are states pushed onto a state stack, and the clipboard's screen onto the UI
+        // screen stack. Clearing the open flags alone left them there, so the clipboard wouldn't open again.
+        void ReleaseClipboardStates(Il2CppScheduleOne.Tools.ManagementClipboard cb, Il2CppScheduleOne.Management.ManagementInterface mi)
+        {
+            PopState(cb?.State, "clipboard");
+            PopState(mi?.ObjectSelector?.State, "object selector");
+            PopState(mi?.TransitEntitySelector?.State, "route selector");
+            try
+            {
+                var sm = Il2CppScheduleOne.DevUtilities.PersistentSingleton<Il2CppScheduleOne.UIScreenManager>.Instance;
+                if (sm != null && mi?.UIScreen != null && sm.IsScreenInStack(mi.UIScreen)) { sm.RemoveScreen(mi.UIScreen); LoggerInstance.Msg("Removed the clipboard screen from the UI stack"); }
+            }
+            catch (Exception e) { LoggerInstance.Warning($"UI screen release failed: {e.Message}"); }
+        }
+
+        void PopState(Il2CppScheduleOne.State.MonoState state, string label)
+        {
+            if (state == null) return;
+            try
+            {
+                var parent = state._defaultParent;
+                if (parent == null || !InStack(parent, state)) return;
+                parent.Remove(state.Cast<Il2CppScheduleOne.State.IState>());
+                LoggerInstance.Msg($"Removed the {label} state from '{parent.name}' (still there: {InStack(parent, state)})");
+            }
+            catch (Exception e) { LoggerInstance.Warning($"Releasing the {label} state failed: {e.Message}"); }
+        }
+
+        static bool InStack(Il2CppScheduleOne.State.MonoStateMachine parent, Il2CppScheduleOne.State.MonoState state)
+        {
+            var stack = parent.Stack;
+            for (int i = 0; stack != null && i < stack.Count; i++)
+                if (stack[i] != null && stack[i].Pointer == state.Pointer) return true;
+            return false;
+        }
+
+        // Diagnostics: one line a second after a forced close, and each time the clipboard is picked up again.
+        void ClipboardDiagnostics()
+        {
+            var cb = Il2CppScheduleOne.DevUtilities.Singleton<Il2CppScheduleOne.Tools.ManagementClipboard>.Instance;
+            if (cb == null) return;
+            bool equipped = cb.IsEquipped;
+            bool due = _checkAfterRescueAt > 0 && Time.unscaledTime >= _checkAfterRescueAt;
+            if (equipped && !_wasEquipped && _rescueAttempts == 0 && _rescued) { due = true; _rescued = false; }
+            _wasEquipped = equipped;
+            if (!due) return;
+            if (_checkAfterRescueAt > 0) { _checkAfterRescueAt = -1f; _rescued = true; }
+            var mi = Il2CppScheduleOne.DevUtilities.Singleton<Il2CppScheduleOne.Management.ManagementInterface>.Instance;
+            string s = $"Clipboard state: open={cb.IsOpen}, preserved={cb.StatePreserved}, equipped={equipped}, lerping={cb.lerpRoutine != null}";
+            try
+            {
+                var st = cb.State; var p = st?._defaultParent;
+                s += $", state active={st?.IsActive}, in stack={(p != null && InStack(p, st))}, top={p?.Peek()?.name}";
+            }
+            catch (Exception e) { s += $", state ? ({e.Message})"; }
+            try
+            {
+                var sm = Il2CppScheduleOne.DevUtilities.PersistentSingleton<Il2CppScheduleOne.UIScreenManager>.Instance;
+                s += $", screen in stack={(sm != null && mi?.UIScreen != null && sm.IsScreenInStack(mi.UIScreen))}, top screen={sm?.TopScreen?.name}";
+                var cam = Il2CppScheduleOne.DevUtilities.PlayerSingleton<Il2CppScheduleOne.PlayerScripts.PlayerCamera>.Instance;
+                s += $", camera UI holds={cam?.ActiveUIElementCount}";
+            }
+            catch (Exception e) { s += $", ui ? ({e.Message})"; }
+            LoggerInstance.Msg(s);
+        }
+        bool _rescued;
 
         /// <summary>
         /// The handler clipboard's route list has a fixed number of rows built into the game's UI (5). Clone the last
