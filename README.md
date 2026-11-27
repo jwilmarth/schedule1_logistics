@@ -1,0 +1,50 @@
+# Logistics Tweaks (Schedule I, MelonLoader)
+
+Small logistics changes for Schedule I, mainly to make room for couriers
+([schedule1_couriers](https://github.com/jwilmarth/schedule1_couriers)):
+
+- **Handlers get 6 transit routes instead of 5.** The handler clipboard's route list gets a sixth row.
+- **+1 employee capacity at every property with a loading dock.**
+
+Both numbers are configurable in `UserData\MelonPreferences.cfg`:
+
+```ini
+[LogisticsTweaks]
+HandlerMaxRoutes = 6
+ExtraEmployeesAtDockProperties = 1
+```
+
+## How it works
+
+- Each handler's route list has its own `MaxRoutes` field (game default 5); the mod raises it.
+- Each property has an `EmployeeCapacity`; the mod adds the extra amount for properties whose `LoadingDocks` list isn't empty.
+- The route panel (`RouteListFieldUI`) has a fixed set of rows from the game's UI; the mod clones the last row and wires up its delete button.
+- **No Harmony hooks into game functions.** Everything is applied from the mod's own update: a few passes after a scene
+  loads, then every 10 s for new handlers; route panels are searched rarely and cached. (A hook puts .NET code inside the
+  game's call, and an internal game error inside a hooked function makes the game abort.)
+- The log reports what was changed and how long each check takes (`[timing]` lines).
+
+## Status
+
+Working in game: 6th route row appears, route limit raised for all handlers, capacity raised at dock properties,
+no frame-rate cost.
+
+Not yet verified:
+- A 6th route works end to end (source, destination, filter; handler performs it).
+- **A 6th route survives save and reload.** If the game drops it on load, the fix is to raise `MaxRoutes` when each
+  route list is created.
+- Hiring the extra employee at a dock property.
+- The 6th row's layout in the panel.
+
+## Building
+
+Requirements: .NET SDK 6 or newer, Schedule I with MelonLoader 0.7.x installed and run once (to generate
+`MelonLoader\Il2CppAssemblies`).
+
+```bash
+dotnet build -c Release
+```
+
+The build copies `LogisticsTweaks.dll` into the game's `Mods` folder. If the game is running, the old DLL is moved to
+`ModsOld` first; restart the game to load the new one. Set the game folder with
+`-p:GameDir="C:\path\to\Schedule I"` if it isn't `D:\SteamLibrary\steamapps\common\Schedule I`.

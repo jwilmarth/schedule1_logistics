@@ -1,0 +1,48 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net6.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <AssemblyName>LogisticsTweaks</AssemblyName>
+    <RootNamespace>LogisticsTweaks</RootNamespace>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <!-- Game install folder. Override with: dotnet build -p:GameDir="C:\path\to\Schedule I" -->
+    <GameDir Condition="'$(GameDir)' == ''">D:\SteamLibrary\steamapps\common\Schedule I</GameDir>
+    <MLDir>$(GameDir)\MelonLoader</MLDir>
+    <Il2CppDir>$(MLDir)\Il2CppAssemblies</Il2CppDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="MelonLoader"><HintPath>$(MLDir)\net6\MelonLoader.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="0Harmony"><HintPath>$(MLDir)\net6\0Harmony.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Il2CppInterop.Runtime"><HintPath>$(MLDir)\net6\Il2CppInterop.Runtime.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Il2CppInterop.Common"><HintPath>$(MLDir)\net6\Il2CppInterop.Common.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Assembly-CSharp"><HintPath>$(Il2CppDir)\Assembly-CSharp.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Il2CppScheduleOne.Core"><HintPath>$(Il2CppDir)\Il2CppScheduleOne.Core.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Il2CppFishNet.Runtime"><HintPath>$(Il2CppDir)\Il2CppFishNet.Runtime.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Il2Cppmscorlib"><HintPath>$(Il2CppDir)\Il2Cppmscorlib.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.UI"><HintPath>$(Il2CppDir)\UnityEngine.UI.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.CoreModule"><HintPath>$(Il2CppDir)\UnityEngine.CoreModule.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+
+  <!-- Copy the built mod into the game's Mods folder.
+       If the game is running it locks the old DLL, but Windows still lets us move it out of the way
+       (to ModsOld, which MelonLoader ignores), so the new one is picked up on the next game start. -->
+  <Target Name="DeployToGame" AfterTargets="Build">
+    <PropertyGroup>
+      <ModsDir>$(GameDir)\Mods</ModsDir>
+      <OldDir>$(GameDir)\ModsOld</OldDir>
+      <Stamp>$([System.DateTime]::Now.ToString("yyyyMMdd-HHmmss"))</Stamp>
+    </PropertyGroup>
+    <MakeDir Directories="$(OldDir)" />
+    <Exec Condition="Exists('$(ModsDir)\$(TargetFileName)')"
+          Command="move /Y &quot;$(ModsDir)\$(TargetFileName)&quot; &quot;$(OldDir)\$(TargetName).$(Stamp).dll&quot; &gt;nul"
+          ContinueOnError="true" />
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(ModsDir)" />
+    <Message Importance="high" Text="Deployed $(TargetFileName) to $(ModsDir) (restart the game if it is running)" />
+  </Target>
+
+</Project>
