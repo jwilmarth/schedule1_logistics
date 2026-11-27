@@ -238,6 +238,7 @@ namespace LogisticsTweaks
                 ui.RouteEntries = new Il2CppReferenceArray<RouteEntryUI>(list.ToArray());
                 _extended.Add(ptr);
                 _extendedPanels.Add(ui);
+                HookAddButton(ui);
                 try { FitRows(ui, list, entries.Length); }
                 catch (Exception e) { Log.Warning($"Route panel resize failed: {e.Message}"); }
 
@@ -259,16 +260,55 @@ namespace LogisticsTweaks
         /// </summary>
         void SyncPanels()
         {
-            foreach (var ui in _extendedPanels)
+            foreach (var ui in _extendedPanels) SyncPanel(ui);
+        }
+
+        // "+ Add New" doesn't change the handler's route list straight away (it goes through the game's replication
+        // first), so the mod reacts to the click itself: it shows the next row at once and holds that for a moment
+        // until the real route arrives (or gives up and follows the real list).
+        readonly Dictionary<IntPtr, (int count, float until)> _pendingAdd = new();
+        readonly HashSet<IntPtr> _clickHooked = new();
+
+        void HookAddButton(RouteListFieldUI ui)
+        {
+            if (ui == null || ui.AddButton == null || !_clickHooked.Add(ui.Pointer)) return;
+            var owner = ui;
+            ui.AddButton.onClick.AddListener(DelegateSupport.ConvertDelegate<UnityAction>(new Action(() =>
             {
-                if (ui == null || !ui.gameObject.activeInHierarchy) continue;
+                try
+                {
+                    var fields = owner.Fields;
+                    var rows = owner.RouteEntries;
+                    if (fields == null || fields.Count != 1 || fields[0] == null || rows == null) return;
+                    int count = fields[0].Routes != null ? fields[0].Routes.Count : 0;
+                    int max = Math.Min(fields[0].MaxRoutes, rows.Length);
+                    if (count >= max) return;
+                    _pendingAdd[owner.Pointer] = (count + 1, Time.unscaledTime + 1.5f);
+                    SyncPanel(owner);
+                }
+                catch (Exception e) { Log.Warning($"Add click handling failed: {e.Message}"); }
+            })));
+        }
+
+        void SyncPanel(RouteListFieldUI ui)
+        {
+            {
+                if (ui == null || !ui.gameObject.activeInHierarchy) return;
                 var fields = ui.Fields;
-                if (fields == null || fields.Count != 1 || fields[0] == null) continue; // multi-edit: leave to the game
+                if (fields == null || fields.Count != 1 || fields[0] == null) return; // multi-edit: leave to the game
                 var field = fields[0];
                 var routes = field.Routes;
-                int count = routes != null ? routes.Count : 0;
+                int actual = routes != null ? routes.Count : 0;
                 var rows = ui.RouteEntries;
-                if (rows == null || rows.Length == 0) continue;
+                if (rows == null || rows.Length == 0) return;
+
+                // While an Add click is waiting for the game, show one more row than the list has.
+                int count = actual;
+                if (_pendingAdd.TryGetValue(ui.Pointer, out var pend))
+                {
+                    if (actual >= pend.count || Time.unscaledTime > pend.until) _pendingAdd.Remove(ui.Pointer);
+                    else count = Math.Min(pend.count, rows.Length);
+                }
 
                 bool changed = false;
                 for (int i = 0; i < rows.Length; i++)
@@ -277,12 +317,13 @@ namespace LogisticsTweaks
                     if (row == null) continue;
                     bool want = i < count;
                     if (row.gameObject.activeSelf != want) { row.gameObject.SetActive(want); changed = true; }
-                    if (want)
+                    if (want && i < actual)
                     {
                         var route = routes[i];
                         var shown = row.AssignedRoute;
                         if (route != null && (shown == null || shown.Pointer != route.Pointer)) { row.AssignRoute(route); changed = true; }
                     }
+                    else if (want && row.AssignedRoute != null) { row.ClearRoute(); changed = true; } // the pending new row: empty
                 }
 
                 var add = ui.AddButton;
