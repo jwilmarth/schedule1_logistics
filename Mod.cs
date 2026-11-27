@@ -211,6 +211,8 @@ namespace LogisticsTweaks
                 }
                 ui.RouteEntries = new Il2CppReferenceArray<RouteEntryUI>(list.ToArray());
                 _extended.Add(ptr);
+                try { FitRows(ui, list, entries.Length); }
+                catch (Exception e) { Log.Warning($"Route panel resize failed: {e.Message}"); }
 
                 // Redraw with the current routes so the new row shows the right one (or stays empty).
                 try
@@ -221,6 +223,53 @@ namespace LogisticsTweaks
                 catch (Exception e) { Log.Warning($"Route panel refresh failed: {e.Message}"); }
                 Log.Msg($"Route panel: {entries.Length} -> {list.Count} rows");
             }
+        }
+
+        static bool _loggedLayout;
+
+        /// <summary>
+        /// The panel was laid out for the game's row count; an extra row pushes the "+ Add New" button under the bottom
+        /// edge of the clipboard. Shrink the rows (and the gaps between them) so all rows take the space the original
+        /// rows did, which puts the button back where it was.
+        /// </summary>
+        static void FitRows(RouteListFieldUI ui, List<RouteEntryUI> rows, int originalCount)
+        {
+            if (rows.Count <= originalCount || originalCount <= 0) return;
+            var parent = rows[0].transform.parent as RectTransform ?? rows[0].transform.parent?.TryCast<RectTransform>();
+            var layout = parent != null ? parent.GetComponent<UnityEngine.UI.VerticalLayoutGroup>() : null;
+            var firstRt = rows[0].GetComponent<RectTransform>();
+            if (firstRt == null) return;
+
+            float rowH = firstRt.rect.height;
+            float gap = layout != null ? layout.spacing : 0f;
+
+            if (!_loggedLayout)
+            {
+                _loggedLayout = true;
+                var addRt = ui.AddButton != null ? ui.AddButton.GetComponent<RectTransform>() : null;
+                Log.Msg($"Route panel layout: rows under '{parent?.name}' (layout group: {(layout != null ? "vertical" : "none")}, " +
+                        $"spacing {gap:F1}, controls height {(layout != null && layout.childControlHeight)}), row height {rowH:F1}, " +
+                        $"add button under '{(addRt != null ? addRt.parent?.name : "?")}' height {(addRt != null ? addRt.rect.height : 0):F1}");
+            }
+            if (layout == null || rowH <= 0) return; // rows aren't stacked by a layout group: leave them alone
+
+            float total = originalCount * rowH + (originalCount - 1) * gap;
+            float newGap = gap * 0.4f;
+            float newH = (total - (rows.Count - 1) * newGap) / rows.Count;
+            if (newH < rowH * 0.6f) newH = rowH * 0.6f; // don't squash rows unreadably
+
+            layout.spacing = newGap;
+            foreach (var row in rows)
+            {
+                var rt = row.GetComponent<RectTransform>();
+                if (rt == null) continue;
+                var le = row.GetComponent<UnityEngine.UI.LayoutElement>() ?? row.gameObject.AddComponent<UnityEngine.UI.LayoutElement>();
+                le.minHeight = newH;
+                le.preferredHeight = newH;
+                rt.sizeDelta = new Vector2(rt.sizeDelta.x, newH);
+            }
+            if (parent != null) UnityEngine.UI.LayoutRebuilder.ForceRebuildLayoutImmediate(parent);
+            Log.Msg($"Route panel: rows resized {rowH:F1} -> {newH:F1}, spacing {gap:F1} -> {newGap:F1}");
         }
     }
 }
