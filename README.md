@@ -5,8 +5,8 @@ Small logistics changes for Schedule I, mainly to make room for couriers
 
 - **Handlers get 6 transit routes instead of 5.** The handler clipboard's route list gets a sixth row.
 - **+1 employee capacity at every property with a loading dock.**
-- **Handlers never load into store delivery vans.** While a delivery is active, the van's storage is closed to adding
-  items, so a "storage -> dock" route only loads your own vehicles (where slot filters control what goes out).
+- **Handlers never load into store delivery vans.** While a delivery is active, every slot in the van gets an empty
+  whitelist (the same filter you can set on your own vehicles), so a "storage -> dock" route only loads your own vehicles (where slot filters control what goes out).
   Unloading the van works as normal.
 - **Clipboard rescue:** getting into a vehicle with the clipboard open (also mid-"Assign") left it stuck on screen and
   unusable; the mod closes it properly.
@@ -30,7 +30,7 @@ NoLoadingIntoDeliveryVans = true
   loads (handlers are reached through each property's employee list), then a cheap pass every 10 s for new handlers. (A hook puts .NET code inside the
   game's call, and an internal game error inside a hooked function makes the game abort.)
 - Delivery vans: every half second the mod reads the game's active deliveries; two seconds after a van becomes active
-  (so the game has filled it), each slot of its storage is add-locked, and unlocked when the delivery ends.
+  (so the game has filled it), each slot of its storage gets an empty whitelist, removed when the delivery ends.
 - The log reports what was changed and how long each check takes (`[timing]` lines).
 
 ## Important: employees beyond the base limit

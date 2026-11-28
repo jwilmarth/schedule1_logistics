@@ -94,8 +94,9 @@ namespace LogisticsTweaks
         //
         // Your own vehicles have slot filters to control what handlers load; store delivery vans don't, so a
         // "storage -> dock" route would fill a van with anything. While a delivery van is active, every slot in its
-        // storage is add-locked (removal still works); the lock comes off when the delivery ends. The van is locked
-        // a couple of seconds after it becomes active, so the game has filled it first.
+        // storage gets an empty whitelist (removal still works); it's undone when the delivery ends. Applied a couple
+        // of seconds after the van becomes active, so the game has filled it first (its own filling may respect
+        // filters too). No hook: the game's active deliveries are read from the mod's update.
         readonly Dictionary<IntPtr, Il2CppScheduleOne.Vehicles.LandVehicle> _lockedVans = new();
         readonly Dictionary<IntPtr, float> _vanSeenAt = new();
 
@@ -116,7 +117,7 @@ namespace LogisticsTweaks
                     if (Time.unscaledTime - seen < 2f) continue;
                     int locked = SetVanAddLock(veh, true);
                     if (locked > 0 && !_lockedVans.ContainsKey(ptr))
-                        LoggerInstance.Msg($"Delivery van for {list[i].StoreName} at {list[i].Destination?.PropertyName}: {locked} slot(s) closed to loading (unloading still works)");
+                        LoggerInstance.Msg($"Delivery van for {list[i].StoreName} at {list[i].Destination?.PropertyName}: {locked} slot(s) given an empty whitelist (unloading still works)");
                     _lockedVans[ptr] = veh;
                 }
             }
@@ -131,7 +132,14 @@ namespace LogisticsTweaks
             foreach (var ptr in new List<IntPtr>(_vanSeenAt.Keys)) if (!active.Contains(ptr) && !_lockedVans.ContainsKey(ptr)) _vanSeenAt.Remove(ptr);
         }
 
-        /// <summary>Add-lock (or unlock) every slot of the vehicle's storage; returns how many slots changed.</summary>
+        // slot -> (was filterable, filter before) so the van is put back exactly as it was when the delivery ends
+        static readonly Dictionary<IntPtr, (bool filterable, Il2CppScheduleOne.ItemFramework.SlotFilter filter)> _vanSlotsBefore = new();
+
+        /// <summary>
+        /// Give every slot of the van's storage an empty whitelist (nothing allowed in), the same kind of filter you set
+        /// on your own vehicle's slots, which handlers respect. Unloading isn't affected. Undone when the delivery ends,
+        /// before the game reuses the van for another delivery. Returns how many slots changed.
+        /// </summary>
         static int SetVanAddLock(Il2CppScheduleOne.Vehicles.LandVehicle veh, bool locked)
         {
             int changed = 0;
@@ -139,9 +147,26 @@ namespace LogisticsTweaks
             for (int i = 0; slots != null && i < slots.Count; i++)
             {
                 var s = slots[i];
-                if (s == null || s.IsAddLocked == locked) continue;
-                s.SetIsAddLocked(locked);
-                changed++;
+                if (s == null) continue;
+                var key = s.Pointer;
+                if (locked)
+                {
+                    if (_vanSlotsBefore.ContainsKey(key)) continue;
+                    _vanSlotsBefore[key] = (s.CanPlayerSetFilter, s.PlayerFilter?.Clone());
+                    var blank = new Il2CppScheduleOne.ItemFramework.SlotFilter();
+                    blank.Type = Il2CppScheduleOne.ItemFramework.SlotFilter.EType.Whitelist;
+                    blank.ItemIDs?.Clear();
+                    if (!s.CanPlayerSetFilter) s.SetFilterable(true); // filters may only count on filterable slots
+                    s.SetPlayerFilter(blank);
+                    changed++;
+                }
+                else if (_vanSlotsBefore.TryGetValue(key, out var before))
+                {
+                    _vanSlotsBefore.Remove(key);
+                    s.SetPlayerFilter(before.filter ?? new Il2CppScheduleOne.ItemFramework.SlotFilter());
+                    if (!before.filterable) s.SetFilterable(false);
+                    changed++;
+                }
             }
             return changed;
         }
