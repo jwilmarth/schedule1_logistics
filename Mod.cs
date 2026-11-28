@@ -27,6 +27,7 @@ namespace LogisticsTweaks
     {
         public static MelonLogger.Instance Log;
         MelonPreferences_Entry<int> _maxRoutes, _extraEmployees;
+        MelonPreferences_Entry<bool> _lockVans;
         float _nextTick;
 
         public override void OnInitializeMelon()
@@ -36,6 +37,8 @@ namespace LogisticsTweaks
             _maxRoutes = cat.CreateEntry("HandlerMaxRoutes", 6, "Handler max routes", "Transit routes per handler (game default 5).");
             _extraEmployees = cat.CreateEntry("ExtraEmployeesAtDockProperties", 1, "Extra employees at dock properties",
                 "Extra employee capacity for every property that has a loading dock.");
+            _lockVans = cat.CreateEntry("NoLoadingIntoDeliveryVans", true, "No loading into delivery vans",
+                "Handlers never put items into a store delivery van at a dock (they can still unload it).");
             var built = File.GetLastWriteTime(typeof(Mod).Assembly.Location);
             Log.Msg($"Build from {built:yyyy-MM-dd HH:mm}. Handler routes: {_maxRoutes.Value}, extra employees at dock properties: {_extraEmployees.Value}");
         }
@@ -71,6 +74,7 @@ namespace LogisticsTweaks
             float now = Time.unscaledTime;
             if (now < _nextTick) return;
             _nextTick = now + 0.5f;
+            Step("Delivery van lock", LockDeliveryVans);
 
             bool burstDue = _burstIndex < Burst.Length && now - _sceneLoadedAt >= Burst[_burstIndex];
             if (burstDue)
@@ -84,6 +88,62 @@ namespace LogisticsTweaks
                 Step("Handler routes", RaiseHandlerRoutes);
                 Step("Employee capacity", RaiseEmployeeCapacity);
             }
+        }
+
+        // ---- delivery vans: handlers can unload them but never load into them
+        //
+        // Your own vehicles have slot filters to control what handlers load; store delivery vans don't, so a
+        // "storage -> dock" route would fill a van with anything. While a delivery van is active, every slot in its
+        // storage is add-locked (removal still works); the lock comes off when the delivery ends. The van is locked
+        // a couple of seconds after it becomes active, so the game has filled it first.
+        readonly Dictionary<IntPtr, Il2CppScheduleOne.Vehicles.LandVehicle> _lockedVans = new();
+        readonly Dictionary<IntPtr, float> _vanSeenAt = new();
+
+        void LockDeliveryVans()
+        {
+            var active = new HashSet<IntPtr>();
+            if (_lockVans.Value)
+            {
+                var dm = Il2CppScheduleOne.DevUtilities.NetworkSingleton<Il2CppScheduleOne.Delivery.DeliveryManager>.Instance;
+                var list = dm?.Deliveries;
+                for (int i = 0; list != null && i < list.Count; i++)
+                {
+                    var veh = list[i]?.ActiveVehicle?.Vehicle;
+                    if (veh == null || veh.Storage == null) continue;
+                    var ptr = veh.Pointer;
+                    active.Add(ptr);
+                    if (!_vanSeenAt.TryGetValue(ptr, out var seen)) { _vanSeenAt[ptr] = Time.unscaledTime; continue; }
+                    if (Time.unscaledTime - seen < 2f) continue;
+                    int locked = SetVanAddLock(veh, true);
+                    if (locked > 0 && !_lockedVans.ContainsKey(ptr))
+                        LoggerInstance.Msg($"Delivery van for {list[i].StoreName} at {list[i].Destination?.PropertyName}: {locked} slot(s) closed to loading (unloading still works)");
+                    _lockedVans[ptr] = veh;
+                }
+            }
+            foreach (var ptr in new List<IntPtr>(_lockedVans.Keys))
+            {
+                if (active.Contains(ptr)) continue;
+                var veh = _lockedVans[ptr];
+                _lockedVans.Remove(ptr);
+                _vanSeenAt.Remove(ptr);
+                if (veh != null) SetVanAddLock(veh, false);
+            }
+            foreach (var ptr in new List<IntPtr>(_vanSeenAt.Keys)) if (!active.Contains(ptr) && !_lockedVans.ContainsKey(ptr)) _vanSeenAt.Remove(ptr);
+        }
+
+        /// <summary>Add-lock (or unlock) every slot of the vehicle's storage; returns how many slots changed.</summary>
+        static int SetVanAddLock(Il2CppScheduleOne.Vehicles.LandVehicle veh, bool locked)
+        {
+            int changed = 0;
+            var slots = veh.Storage?.ItemSlots;
+            for (int i = 0; slots != null && i < slots.Count; i++)
+            {
+                var s = slots[i];
+                if (s == null || s.IsAddLocked == locked) continue;
+                s.SetIsAddLocked(locked);
+                changed++;
+            }
+            return changed;
         }
 
         // Properties found right after a scene loads; handlers are reached through each property's employee list,
